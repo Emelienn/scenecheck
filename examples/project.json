@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "title": "New visual continuity project",
+  "settings": {
+    "sample_count": 3,
+    "aspect_ratio": "9:16",
+    "min_short_edge": 480
+  },
+  "reference_groups": {
+    "scene-a": {
+      "title": "Scene A reference",
+      "refs": [
+        "media/reference.png"
+      ],
+      "expected": {
+        "wardrobe": "yellow sweater",
+        "location": "kitchen"
+      }
+    }
+  },
+  "shots": [
+    {
+      "id": "s01",
+      "title": "Opening",
+      "group": "scene-a",
+      "continuity": {
+        "wardrobe": "yellow sweater",
+        "location": "kitchen"
+      },
+      "selected": "take-a",
+      "takes": [
+        {
+          "id": "take-a",
+          "path": "media/shot01-a.mp4",
+          "note": "First candidate"
+        },
+        {
+          "id": "take-b",
+          "path": "media/shot01-b.mp4"
+        }
+      ]
+    }
+  ]
+}
