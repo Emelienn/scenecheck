@@ -47,8 +47,11 @@ A new or empty output directory is required. Existing nonempty reports are never
 - **Review dashboard** — total shots/takes/frame samples, issues, and selected shots needing attention.
 - **Contact sheets** — up to 25 selected shots per PNG, in manifest order. Gray cells represent unreadable media. Each sheet includes an order mapping in the HTML and JSON.
 - **Side-by-side alternatives** — per-take sample strip, media dimensions/duration/fps/codec, notes, reference distances and pairwise middle-sample distances. Nothing is selected automatically.
-- **Reference comparison** — sample frames compared to still image references from the declared scene group. Thresholds are adjustable.
-- **Reuse checks** — compare selected takes across distinct shots only. Exact bytes via SHA-256; visually similar representative frames via two perceptual descriptors.
+- **Reference comparison** — sample frames compared to still image references from the declared scene group. Each sample explains closest-reference threshold decisions.
+- **Visual difference strips** — actual left/right thumbnails with an unaligned warm-color pixel-change heatmap, changed-pixel ratio and mean RGB distance; compare reference vs take and selected vs alternative.
+- **Revision comparison** — compare two historical JSON reports by stable shot IDs, selected source file/range, settings and finding identities, without reopening footage.
+- **FrameRelay v1 input import** — convert ordered visual sources and explicit source-video ranges into a SceneCheck project; review before rendering.
+- **Reuse checks** — compare selected takes across distinct shots only. Exact bytes via SHA-256 **and equal inspected source range**; visually similar representative frames via two perceptual descriptors. Different ranges of one video are not automatically identical shots.
 - **Possible hold detection** — compare sampled video frames using hash, histogram and spatial RGB difference. A held shot may be intentional.
 - **Declared continuity checklist** — compare manual wardrobe/location/prop fields against group expectations and previous comparable shots; mark intentional boundaries with `break_before`.
 - **Technical checks** — reads media with local FFmpeg; flags missing/corrupt files, aspect mismatch, low resolution, duration outside configurable bounds and limited sampling.
@@ -122,14 +125,63 @@ All values below are configurable in the manifest's optional `settings`.
 | min_short_edge | 0 | Minimum pixel dimension, 0 disables. |
 | duration_min | 0 | Seconds, video only; 0 disables. |
 | duration_max | 0 | Seconds, video only; 0 disables. |
+| comparison_limit | 120 | Maximum generated difference strips (0–480, 0 disables). |
+| comparison_pixel_delta | 24 | Per-channel changed coordinate threshold (1–255). |
 
 **Interpretation:** dHash compares adjacent luminance cells, 0–64 bits different. RGB histogram uses 64 coarse bins; distance 0–1 (total variation). Spatial RGB distance 0–1 is used for hold checks to avoid treating moving patterns with unchanged global colors as static. Frames are sampled into 144×256 letterboxed RGB thumbnails with aspect preserved by FFmpeg. These are cheap visual heuristics, not semantic similarity or identity detection.
 
 If a shot is a deliberate hold, palette change, new camera angle, intentional cut or repeat, review the evidence and use your editorial judgment.
 
+### Inspect a source-video range
+
+For a particular video take add optional `inspect_start` (seconds from source start, default 0) and `inspect_duration` (positive seconds; omission means source end). Both fields apply to videos only.
+
+```json
+{"id": "cut-a", "path": "media/long-take.mp4", "inspect_start": 3.2, "inspect_duration": 2.4}
+```
+
+Sampling targets stay within the available source interval. A requested end beyond the file produces an explicit `inspection_clipped` warning and checks the available portion only; a start at or beyond the file, or a requested range with unavailable duration, is an error. Source duration metadata is retained, and duration thresholds/possible-hold checks refer to the **inspected** portion. Timing is still approximate on VFR or decoder seeks. This is inspection, not editing or trimming output media.
+
+### Read the visual difference strip
+
+On a take, expand **Reference vs take** or **Selected vs alternate**. The first two panels are representative source thumbnails; the third highlights coordinates where the maximum absolute difference in any RGB channel reaches `comparison_pixel_delta` (default 24/255). The changed-pixel fraction includes the entire letterboxed thumbnail. Mean absolute RGB distance is separately normalized to 0–1. Images are not spatially registered, so normal camera movements, crops and lighting variation can create strong differences.
+
+Reference pairs use the middle decoded sample and closest reference by summed normalized hash/color distances. Selected-vs-alternate strips use each take’s middle decoded sample. All alternate pair descriptors are also listed, but only selected-vs-alternate and closest-reference pairs receive an image strip. `comparison_limit` caps images in manifest order; generated/skipped counts appear in the report. Setting it to 0 disables strips while retaining numeric checks. Changing the pixel delta threshold affects heatmap/changed fraction only, not continuity warnings.
+
+## Compare project revisions
+
+Keep stable shot IDs when iterating, then run:
+
+```sh
+scenecheck check project-before.json --out review-before
+scenecheck check project-after.json --out review-after
+scenecheck diff review-before/report.json review-after/report.json --out delta
+```
+
+Open `delta/index.html`; `delta/delta.json` contains structured results.
+
+- Compare selected source SHA-256 and inspected source range, selected take, shot order and continuity/group tags.
+- Capture newly listed, no-longer-listed, persisting and evidence-changed findings. Pairwise reuse identity stays stable if shot order reverses.
+- Highlight version and settings changes. A warning disappearing is not evidence that continuity was fixed; changed settings or sampling can explain it.
+- Schema v1 reports from SceneCheck 0.1.0 are accepted. Legacy reports without explicit inspection metadata are treated as full-source review.
+- Use `--fail-on new-error` or `--fail-on new-warning` for exit 3 when new findings meet that condition. Default is `never`. No source assets are reopened/copied, but report text may still reveal private filenames, labels and notes.
+
+## Import FrameRelay source manifests
+
+[FrameRelay](https://github.com/Emelienn/framerelay) is an independent open-source finishing pipeline. SceneCheck can inspect its *source visuals* using the public **input manifest v1** format (not FrameRelay plan/output JSON).
+
+```sh
+scenecheck import-framerelay episode.json --out episode.scenecheck.json
+scenecheck check episode.scenecheck.json --out continuity-review
+```
+
+The generated JSON must be placed alongside the source manifest so relative local paths stay valid. Existing files are never overwritten. For larger projects use `--first-shot 101 --last-shot 200` (inclusive, up to 100 shots/part, IDs retain original shot numbers). Canvas ratio, ordered visual paths, explicit video start and duration are mapped. Audio paths, captions, prompts and other production-specific fields are not imported. There is no FrameRelay runtime dependency.
+
+Import does **not** simulate renderer crop, transitions, zoom/pan, voice-derived length, fps conversion, codec output or padded end-frame holds. Absent explicit video duration, the source is inspected to its available end; stills are inspected as original images only. The tool does not claim to validate the rest of the FrameRelay manifest. Add reference groups and manual continuity tags to the converted project if needed.
+
 ## JSON and exit codes
 
-The report schema has `schema_version: 1`, tool version, effective settings, ordered shot/take objects, sample thumbnail paths, reference/pair distances, group data, summary and findings (`severity`, `code`, optional shot/take ID and evidence). No telemetry or absolute local asset path by default.
+The report schema has `schema_version: 1`, tool version, effective settings, ordered shot/take objects, sample thumbnail paths, inspection windows, reference/pair distances, comparison images/metrics, group data, summary and findings (`severity`, `code`, optional shot/take ID and evidence). No telemetry or absolute local asset path by default.
 
 ```sh
 scenecheck check project.json --out review-ci --fail-on warning --standalone
