@@ -26,6 +26,8 @@ DEFAULTS = {
     "min_short_edge": 0,
     "duration_min": 0.0,
     "duration_max": 0.0,
+    "comparison_limit": 120,
+    "comparison_pixel_delta": 24,
 }
 
 
@@ -63,7 +65,7 @@ def identifier(v: Any, where: str) -> str:
 
 def num(v: Any, where: str, lo: float, hi: float, *, integer: bool = False) -> int | float:
     # bool is an int subclass; never accept it for a numeric setting.
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi or not math.isfinite(v):
         fail(where, f"must be a number in [{lo}, {hi}]")
     if integer and not isinstance(v, int):
         fail(where, "must be an integer")
@@ -98,6 +100,8 @@ def settings(v: Any) -> dict:
         fail("settings", "reference_hash_min must exceed duplicate_hash_max")
     if s["reference_color_min"] <= s["duplicate_color_max"]:
         fail("settings", "reference_color_min must exceed duplicate_color_max")
+    num(s["comparison_limit"], "settings.comparison_limit", 0, 480, integer=True)
+    num(s["comparison_pixel_delta"], "settings.comparison_pixel_delta", 1, 255, integer=True)
     ratio(s["aspect_ratio"])
     return s
 
@@ -107,7 +111,10 @@ def local_path(raw: Any, root: Path, where: str, allow_external: bool) -> tuple[
     # No URLs/playlists/remote paths. UNC strings may reference external machines.
     if "://" in p or p.startswith(("//", "\\\\")) or "\x00" in p:
         fail(where, "must refer to a local media file, not a URL or network share")
-    path = (root / p).resolve()
+    try:
+        path = (root / p).resolve()
+    except (OSError, RuntimeError) as e:
+        fail(where, f"invalid local path: {e}")
     if not allow_external and not path.is_relative_to(root):
         fail(where, "path escapes the manifest directory; use --allow-external only for trusted local files")
     if path.suffix.lower() not in MEDIA_EXT:
@@ -201,7 +208,7 @@ def load(path: Path, *, allow_external: bool = False) -> dict:
         for n, take in enumerate(takes):
             wat = f"{where}.takes[{n}]"
             take = obj(take, wat)
-            fields(take, {"id", "path", "note"}, wat)
+            fields(take, {"id", "path", "note", "inspect_start", "inspect_duration"}, wat)
             tid = identifier(take.get("id"), wat + ".id")
             if tid.casefold() in take_ids:
                 fail(wat + ".id", "duplicate take id (case-insensitive)")
@@ -212,7 +219,14 @@ def load(path: Path, *, allow_external: bool = False) -> dict:
                 note = label(note, wat + ".note", maximum=600)
             elif not isinstance(note, str):
                 fail(wat + ".note", "must be text")
-            arr.append({"id": tid, "path": p, "display": display, "note": note})
+            start = num(take.get("inspect_start", 0), wat + ".inspect_start", 0, 86400)
+            length = take.get("inspect_duration")
+            if length is not None:
+                length = num(length, wat + ".inspect_duration", .001, 86400)
+            if p.suffix.lower() in STILL_EXT and (start or length is not None):
+                fail(wat, "inspection windows apply only to videos")
+            arr.append({"id": tid, "path": p, "display": display, "note": note,
+                        "inspect_start": float(start), "inspect_duration": float(length) if length is not None else None})
         count += len(arr)
         selected = shot.get("selected", arr[0]["id"])
         if selected not in [x["id"] for x in arr]:

@@ -11,6 +11,8 @@ from . import __version__
 from .manifest import load, ManifestError
 from .media import png, run, MediaError
 from .review import check, ReviewError
+from .revision import compare_files, RevisionError
+from .framerelay_import import import_manifest
 
 
 def healthy() -> bool:
@@ -147,11 +149,27 @@ def get_parser() -> argparse.ArgumentParser:
     demo.add_argument("--quiet", action="store_true")
     scaffold = sp.add_parser("scaffold", help="Write an editable starter project JSON (does not generate media)")
     scaffold.add_argument("path", type=Path)
+    diff = sp.add_parser("diff", help="Compare two prior report.json files without reopening media")
+    diff.add_argument("before", type=Path)
+    diff.add_argument("after", type=Path)
+    diff.add_argument("--out", type=Path, required=True, help="New or empty destination directory")
+    diff.add_argument("--fail-on", choices=("new-error", "new-warning", "never"), default="never",
+                      help="Exit 3 for the selected category of newly listed findings")
+    imp = sp.add_parser("import-framerelay", help="Convert a FrameRelay v1 input manifest to source-review project JSON")
+    imp.add_argument("manifest", type=Path)
+    imp.add_argument("--out", type=Path, required=True, help="New JSON file alongside the input manifest")
+    imp.add_argument("--first-shot", type=int, default=1, help="First shot number (1-based, inclusive)")
+    imp.add_argument("--last-shot", type=int, help="Last shot number (1-based, inclusive)")
     sp.add_parser("doctor", help="Check availability of FFmpeg and ffprobe")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Preserve native console encoding (e.g. historic Windows code pages),
+    # escaping only characters the console cannot represent.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     args = get_parser().parse_args(argv)
     try:
         if args.command == "doctor":
@@ -167,6 +185,20 @@ def main(argv: list[str] | None = None) -> int:
             r = create_demo(args.out, verbose=not args.quiet)
             show_summary(r, args.out / "review")
             return 0  # Synthetic demo deliberately exercises warnings.
+        if args.command == "diff":
+            d = compare_files(args.before, args.after, args.out)
+            s = d["summary"]
+            print(f"{s['new_findings']} new findings; {s['no_longer_present']} no longer listed; {s['evidence_changed']} evidence changes.")
+            print(f"HTML: {args.out / 'index.html'}")
+            print(f"JSON: {args.out / 'delta.json'}")
+            if (args.fail_on == "new-error" and s["new_errors"]) or (args.fail_on == "new-warning" and s["new_findings"]):
+                return 3
+            return 0
+        if args.command == "import-framerelay":
+            converted = import_manifest(args.manifest, args.out, first=args.first_shot, last=args.last_shot)
+            print(f"Imported {len(converted['shots'])} source shots into {args.out}")
+            print("Source visuals/windows only. Add references and continuity tags before review if needed.")
+            return 0
         project = load(args.manifest, allow_external=args.allow_external)
         r = check(project, args.out, verbose=not args.quiet, standalone=args.standalone)
         show_summary(r, args.out)
@@ -174,6 +206,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.fail_on != "never" and (s["errors"] or (args.fail_on == "warning" and s["warnings"])):
             return 3
         return 0
-    except (ManifestError, ReviewError, MediaError, OSError) as exc:
+    except (ManifestError, ReviewError, RevisionError, MediaError, OSError) as exc:
         print(f"scenecheck: {exc}", file=sys.stderr)
         return 2

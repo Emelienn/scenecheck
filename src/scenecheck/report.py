@@ -20,9 +20,9 @@ h2{font-size:1.2rem;letter-spacing:.03em}h3{font-size:1rem}a{color:var(--accent)
 .hero{border-bottom:1px solid var(--border);padding:8px 0 24px}.eyebrow{font-size:.77rem;letter-spacing:.18em;color:var(--accent);font-weight:750;text-transform:uppercase}.muted{color:var(--muted)}
 nav{display:flex;flex-wrap:wrap;gap:14px;margin:17px 0 0}nav a{text-decoration:none}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:24px 0}
 .stat,.panel,.shot{border:1px solid var(--border);background:var(--panel);border-radius:14px;padding:15px}.stat strong{display:block;font-size:1.8rem;line-height:1.15}.stat span{color:var(--muted);font-size:.83rem}
-.section{margin:28px 0}.notice{border-left:3px solid var(--accent);padding:12px 15px;background:#112824;margin:16px 0;color:#daeee9}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.section{margin:28px 0}.notice{border-left:3px solid var(--accent);padding:12px 15px;background:#112824;margin:16px 0;color:#daeee9}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px}
 .shot{margin:16px 0}.shot-header{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}.take{border:1px solid var(--border);border-radius:10px;overflow:hidden;padding:12px;background:#101a29}
-.take.selected{border-color:var(--accent)}.tag{display:inline-block;border:1px solid var(--border);border-radius:5px;padding:1px 6px;font-size:.8rem;margin:0 3px 4px 0;overflow-wrap:anywhere}
+.take.selected{border-color:var(--accent)}.panel,.take,.shot{min-width:0}.compare{border-top:1px solid var(--border);padding:10px 0;margin-top:12px}.compare figure{margin:8px 0}.compare img{width:100%;display:block;border:1px solid var(--border);border-radius:8px}.compare-labels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;text-align:center;font-size:.75rem;color:var(--muted);overflow-wrap:anywhere}.compare-labels span:last-child{color:var(--warn)}.compare p{margin:6px 0}.tag{display:inline-block;border:1px solid var(--border);border-radius:5px;padding:1px 6px;font-size:.8rem;margin:0 3px 4px 0;overflow-wrap:anywhere}
 .good{color:var(--accent)}.warn{color:var(--warn)}.bad{color:var(--bad)}.frame-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(60px,1fr));gap:7px;margin:10px 0}
 .frame-strip figure{margin:0}.frame-strip img{display:block;width:100%;aspect-ratio:9/16;object-fit:contain;background:#090e17;border:1px solid #283951;border-radius:4px}
 figcaption{font-size:.75rem;color:var(--muted);text-align:center}.meta{font-size:.83rem;color:var(--muted);overflow-wrap:anywhere}
@@ -51,6 +51,26 @@ def meta(m) -> str:
     return f'<p class="meta">{m["width"]}×{m["height"]} · {e(m["kind"])}{duration}{fps} · {e(m["codec"])} · {m["file_bytes"]:,} bytes</p>'
 
 
+def compare_strip(c: dict | None, label: str) -> str:
+    if c is None:
+        return ""
+    return (f'<details class="compare"><summary>{e(label)}</summary>'
+            f'<figure><div class="compare-labels"><span>{e(c["left_label"])}<br>{c["left_time"]:.3f}s</span>'
+            f'<span>{e(c["right_label"])}<br>{c["right_time"]:.3f}s</span><span>Pixel changes</span></div>'
+            f'<a href="{e(c["image"])}"><img loading="lazy" src="{e(c["image"])}" alt="Left and right thumbnails plus a relative unaligned pixel-difference heatmap"></a>'
+            f'<figcaption>Changed pixels ≥ {c["pixel_delta_threshold"]}/255 in any RGB channel: {100*c["changed_fraction"]:.1f}%</figcaption></figure>'
+            f'<p class="meta">Mean absolute RGB distance {c["pixel_distance"]:.3f} · dHash {c["hash_distance"]}/64 · Color {c["color_distance"]:.3f}</p>'
+            '<p class="meta">Warm highlights mark changed coordinates. No registration/alignment or semantic recognition.</p></details>')
+
+
+def window_note(w: dict | None) -> str:
+    if not w or (not w["requested_start"] and w["requested_duration"] is None):
+        return ""
+    tail = f'–{w["end"]:.3f}s' if w["end"] is not None else ""
+    text = " · requested window clipped to available source" if w["clipped"] else ""
+    return f'<p class="meta">Inspected source: {w["start"]:.3f}{tail}{e(text)}</p>'
+
+
 def finding(f) -> str:
     ev = f.get("evidence")
     evidence = f'<span class="evidence">{e(json.dumps(ev, ensure_ascii=False, sort_keys=True))}</span>' if ev else ""
@@ -66,8 +86,11 @@ def render_html(r: dict) -> str:
     counts = "".join(f'<span class="tag">{e(code.replace("_", " "))} · {n}</span>' for code, n in summary["finding_counts"].items()) or '<span class="good">No configured checks flagged this report.</span>'
     groups = []
     for group in r["reference_groups"]:
-        imgs = "".join(f'<article class="take"><h3>{e(ref["path"])}</h3>{meta(ref["metadata"])}{frames(ref["samples"])}{f"<p class=bad>{e(ref['error'])}</p>" if ref["error"] else ""}</article>'
-                       for ref in group["refs"])
+        img_cards = []
+        for ref in group["refs"]:
+            error_html = '<p class="bad">' + e(ref["error"]) + '</p>' if ref["error"] else ""
+            img_cards.append(f'<article class="take"><h3>{e(ref["path"])}</h3>{meta(ref["metadata"])}{frames(ref["samples"])}{error_html}</article>')
+        imgs = "".join(img_cards)
         fs = "".join(finding(f) for f in r["findings"] if f.get("reference_group") == group["id"])
         expected = "".join(f'<span class="tag">{e(k)}: {e(v)}</span>' for k, v in group["expected"].items())
         groups.append(f'<section class="panel"><h3>{e(group["title"])} <span class="meta">· {e(group["id"])}</span></h3>{expected}<div class="grid">{imgs}</div><ul class="findings">{fs}</ul></section>')
@@ -84,10 +107,12 @@ def render_html(r: dict) -> str:
             fl = f'<ul class="findings">{"".join(finding(f) for f in tf)}</ul>' if tf else '<p class="meta good">No configured take-level flags</p>'
             ref_table = ""
             if take["reference_checks"]:
-                rows = "".join(f'<tr><td>{c["time"]:.3f}s</td><td>{e(c["closest_reference"])}</td><td>{c["hash_distance"]}/64</td><td>{c["color_distance"]:.3f}</td><td>{"yes" if c["within_both_thresholds"] else "no"}</td></tr>' for c in take["reference_checks"])
-                ref_table = f'<details><summary>Reference distances</summary><table><thead><tr><th>At</th><th>Closest</th><th>dHash</th><th>Color</th><th>Match*</th></tr></thead><tbody>{rows}</tbody></table><p class="meta">* Any reference satisfies both configured thresholds; closest is ranked by summed normalized distances.</p></details>'
+                rows = "".join(f'<tr><td>{c["time"]:.3f}s</td><td>{e(c["closest_reference"])}</td><td>{c["hash_distance"]}/64 {"✓" if c["closest_hash_pass"] else "×"}</td><td>{c["color_distance"]:.3f} {"✓" if c["closest_color_pass"] else "×"}</td><td>{"yes" if c["within_both_thresholds"] else "no"}</td></tr>' for c in take["reference_checks"])
+                limits = r["settings"]
+                ref_table = f'<details><summary>Reference distances</summary><table><thead><tr><th>At</th><th>Closest</th><th>dHash</th><th>Color</th><th>Match*</th></tr></thead><tbody>{rows}</tbody></table><p class="meta">✓ closest score passes: dHash &lt; {limits["reference_hash_min"]}, color &lt; {limits["reference_color_min"]}. * Any reference may satisfy both; closest is ranked by summed normalized distances.</p></details>'
             selection = '<span class="tag good">Selected</span>' if take["selected"] else '<span class="tag muted">Alternate</span>'
-            take_html.append(f'<article class="take {"selected" if take["selected"] else ""}" data-alternate="{0 if take["selected"] else 1}"><h3>{e(take["id"])} {selection}</h3><p class="meta">{e(take["path"])}</p>{meta(take["metadata"])}{frames(take["samples"])}<p class="meta">{e(take["note"])}</p>{fl}{ref_table}</article>')
+            comparisons = compare_strip(take["reference_comparison"], "Reference vs take · visual difference") + compare_strip(take["selected_comparison"], "Selected vs alternate · visual difference")
+            take_html.append(f'<article class="take {"selected" if take["selected"] else ""}" data-alternate="{0 if take["selected"] else 1}"><h3>{e(take["id"])} {selection}</h3><p class="meta">{e(take["path"])}</p>{meta(take["metadata"])}{window_note(take["inspection"])}{frames(take["samples"])}<p class="meta">{e(take["note"])}</p>{fl}{ref_table}{comparisons}</article>')
         pairs = ""
         if shot["take_pairs"]:
             comparisons = "".join(f'<tr><td>{e(x["a"])}</td><td>{e(x["b"])}</td><td>{x["hash_distance"]}/64</td><td>{x["color_distance"]:.3f}</td></tr>' for x in shot["take_pairs"])
@@ -104,11 +129,11 @@ function filter(){ const q=query.value.trim().toLowerCase(); let count=0; docume
 </script>"""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>{e(r["title"])} · SceneCheck</title><style>{CSS}</style></head><body><main>
 <header class="hero"><p class="eyebrow">SceneCheck / Review deck · {e(r["scenecheck_version"])}</p><h1>{e(r["title"])}</h1><p class="muted">Offline visual continuity, duplicate-frame and technical review. Human judgment stays in the loop.</p><nav aria-label="Report navigation"><a href="#summary">Summary</a><a href="#references">References</a><a href="#sheets">Contact sheets</a><a href="#shots">Shot review</a><a href="#method">Method and limitations</a><a href="report.json">JSON report</a></nav></header>
-<section class="section" id="summary"><h2>Review dashboard</h2><div class="stats">{stats}</div><p>{counts}</p><div class="notice">A flag means “look at this”, not “this is wrong”. The tool does not recognize people, characters or story facts.</div></section>
+<section class="section" id="summary"><h2>Review dashboard</h2><div class="stats">{stats}</div><p>{counts}</p><p class="meta">Visual difference strips: {r["comparisons"]["generated"]} generated, {r["comparisons"]["skipped"]} skipped by configured limit.</p><div class="notice">A flag means “look at this”, not “this is wrong”. The tool does not recognize people, characters or story facts.</div></section>
 <section class="section" id="references"><h2>Reference groups</h2><div class="grid">{"".join(groups) or '<p class="muted">No reference images declared.</p>'}</div></section>
 <section class="section panel" id="sheets"><h2>Selected shot contact sheets</h2><p class="muted">One representative frame per selected take. Gray cells indicate unreadable media.</p>{sheets}</section>
 <section class="section" id="shots"><h2>Shot review</h2><div class="controls"><input id="search" type="search" placeholder="Search shots, filenames, notes" aria-label="Search shots"><label><input id="flagged" type="checkbox"> Only flagged shots</label><label><input id="selected" type="checkbox"> Selected takes only</label><span class="meta" id="nshown" aria-live="polite"></span></div>{"".join(shots)}</section>
-<section class="section panel" id="method"><h2>Method and limitations</h2><ul>{limitations}</ul><p class="muted">dHash: 0 = identical descriptor, 64 = maximum Hamming difference. Color: 0 = identical RGB-bin distributions, 1 = disjoint distributions. Neither metric measures identity or semantic similarity.</p><details><summary>Effective settings</summary><p class="evidence">{e(json.dumps(r["settings"], ensure_ascii=False, sort_keys=True))}</p></details></section>
+<section class="section panel" id="method"><h2>Method and limitations</h2><ul>{limitations}</ul><p class="muted">dHash: 0 = identical descriptor, 64 = maximum Hamming difference. Color: 0 = identical RGB-bin distributions, 1 = disjoint distributions. Neither metric measures identity or semantic similarity. Visual difference strips highlight unaligned pixel changes; look at the left/right sources before interpreting the heatmap.</p><details><summary>Effective settings</summary><p class="evidence">{e(json.dumps(r["settings"], ensure_ascii=False, sort_keys=True))}</p></details></section>
 <footer class="muted">Generated locally. No accounts, AI subscriptions, network requests or cloud uploads. Review thumbnails may contain your private material; share only when intended.</footer></main>{script}</body></html>"""
 
 def standalone_html(html: str, root: Path, *, max_bytes: int = 64_000_000) -> str:

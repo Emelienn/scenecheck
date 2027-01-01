@@ -94,7 +94,8 @@ def probe(path: Path) -> dict:
     except (ValueError, TypeError, OverflowError):
         rotation = 0
     display_w, display_h = (height, width) if rotation in (90, 270) else (width, height)
-    sar = fraction(video.get("sample_aspect_ratio", "").replace(":", "/")) or 1.0
+    sar_raw = video.get("sample_aspect_ratio")
+    sar = fraction(sar_raw.replace(":", "/") if isinstance(sar_raw, str) else sar_raw) or 1.0
     aspect = (width / height) * sar
     if rotation in (90, 270):
         aspect = 1 / aspect
@@ -162,32 +163,99 @@ def extract(path: Path, t: float) -> Frame:
     return Frame(round(t, 6), pixels, h, hist)
 
 
-def sample(path: Path, meta: dict, count: int) -> list[Frame]:
-    duration, fps = meta["duration"], meta["fps"]
-    if meta["kind"] == "image" or not duration:
+def inspection_window(meta: dict, start: float = 0.0, length: float | None = None) -> dict:
+    """Resolve the requested *source* inspection window, not a rendered timeline."""
+    duration = meta["duration"]
+    if meta["kind"] == "image":
+        if start or length is not None:
+            raise MediaError("inspection windows apply only to videos")
+        return {"requested_start": 0.0, "requested_duration": None, "start": 0.0,
+                "end": None, "duration": None, "clipped": False}
+    if not duration:
+        if start or length is not None:
+            raise MediaError("video duration is unavailable; cannot validate requested inspection range")
+        return {"requested_start": 0.0, "requested_duration": None, "start": 0.0,
+                "end": None, "duration": None, "clipped": False}
+    if start >= duration:
+        raise MediaError("inspection start is at or beyond video duration")
+    end = min(duration, start + length) if length is not None else duration
+    return {"requested_start": start, "requested_duration": length, "start": start,
+            "end": round(end, 6), "duration": round(end - start, 6),
+            "clipped": bool(length is not None and start + length > duration + 1e-6)}
+
+
+def sample(path: Path, meta: dict, count: int, *, start: float = 0.0, length: float | None = None) -> list[Frame]:
+    window = inspection_window(meta, start, length)
+    duration, fps = window["duration"], meta["fps"]
+    if meta["kind"] == "image" or duration is None:
         times = [0.0]
     else:
-        end = max(0.0, duration - (1 / fps if fps else .08))
-        # One sample means center, otherwise spread over the interior.
-        times = [min(end, duration * ((n + .5) / count)) for n in range(count)]
+        # Keep seek targets within the source window, including fractional offsets.
+        # Flooring to frame intervals may otherwise cross the requested start.
+        end = window["end"]
+        assert end is not None
+        last = max(start, end - (1 / fps if fps else .08))
+        times = [min(last, start + duration * ((n + .5) / count)) for n in range(count)]
         if fps:
-            # Distinct eligible frame intervals. Never inflate sample count on very short clips.
-            times = [min(end, math.floor(t * fps + 1e-6) / fps) for t in times]
-        times = sorted(set(round(t, 6) for t in times))
+            times = [max(start, min(last, math.floor(t * fps + 1e-6) / fps)) for t in times]
+        # Six-place seek serialization is approximate, but never round past end.
+        times = sorted(set(max(start, min(last, round(t, 6))) for t in times))
     frames = []
     for t in times:
         try:
             frames.append(extract(path, t))
         except MediaError:
             if not frames:
-                if not t:
+                if abs(t - start) < 1e-8:
                     raise
-                frames.append(extract(path, 0.0))
+                # Fallback to the requested starting point, never to zero for a trimmed take.
+                frames.append(extract(path, start))
             # Some codecs report a duration longer than the actual last frame.
             # Missing later samples remain transparent in the count.
     if not frames:
         raise MediaError("no decodable frames")
     return frames
+
+
+def visual_compare(a: Frame, b: Frame, *, threshold: int = 24) -> tuple[dict, bytes]:
+    """Whole-frame pixel comparison, as a left/right/difference PNG strip.
+
+    The heatmap uses maximum absolute RGB channel difference in orange/yellow.
+    No alignment, semantic interpretation or identity judgment is performed.
+    """
+    if not 1 <= threshold <= 255:
+        raise ValueError("pixel threshold must be 1..255")
+    changed = total = 0
+    diff = bytearray(W * H * 3)
+    for i in range(0, len(a.pixels), 3):
+        ar, ag, ab = a.pixels[i:i+3]
+        br, bg, bb = b.pixels[i:i+3]
+        dr, dg, db = abs(ar-br), abs(ag-bg), abs(ab-bb)
+        d = max(dr, dg, db)
+        changed += d >= threshold
+        total += dr + dg + db
+        # Dim grayscale base retains spatial context; brighter warm values mark changes.
+        shade = 18 + (299*ar + 587*ag + 114*ab) // 3300
+        if d < threshold:
+            rgb = (shade, shade, shade)
+        else:
+            rgb = (min(255, shade + 100 + (d*3)//5), min(255, shade + d//2), shade//3)
+        diff[i:i+3] = bytes(rgb)
+    h, c = distances(a, b)
+    evidence = {"hash_distance": h, "color_distance": c,
+                "pixel_distance": round(total / (255 * W * H * 3), 6),
+                "changed_fraction": round(changed / (W * H), 6), "pixel_delta_threshold": threshold,
+                "left_time": a.time, "right_time": b.time}
+    # Reuse contact-sheet layout without depending on external fonts/image modules.
+    canvas_w = W * 3 + 32
+    canvas_h = H + 16
+    canvas = bytearray(b"\x19\x28\x37" * (canvas_w * canvas_h))
+    for n, pixels in enumerate((a.pixels, b.pixels, diff)):
+        ox, oy = 8 + n*(W+8), 8
+        for y in range(H):
+            i = ((oy+y)*canvas_w + ox)*3
+            canvas[i:i+W*3] = pixels[y*W*3:(y+1)*W*3]
+    return evidence, bytes(canvas)
 
 
 def png(path: Path, width: int, height: int, pixels: bytes) -> None:
